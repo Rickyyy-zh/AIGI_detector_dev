@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*$py.class
+work_dirs/
+*.pth
+*.pt
+*.npz
+*.csv
+.DS_Store
+.vscode/
+.idea/
+wandb/

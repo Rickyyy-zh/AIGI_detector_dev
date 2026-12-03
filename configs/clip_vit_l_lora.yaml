@@ -1,0 +1,94 @@
+seed: 42
+output_dir: "./work_dirs/clip_vit_l_lora"
+
+model:
+  backbone:
+    type: "TimmBackbone"
+    model_name: "vit_large_patch14_clip_224.openai"
+    pretrained: true
+    freeze_backbone: false
+    lora:
+      enable: true
+      r: 8
+      alpha: 16.0
+      dropout: 0.05
+      target_modules: ["qkv", "proj"]
+      unfreeze_norm: false
+  head:
+    type: "LinearHead"
+    dropout: 0.1
+
+data:
+  batch_size: 32
+  num_workers: 4
+  random_horizontal_flip: true
+  # Spatial transform is configurable; Resize is optional to avoid interpolation bias
+  spatial_transform:
+    train:
+      type: "RandomCrop"       # Options: RandomCrop | CenterCrop | Resize | RandomResizedCrop | None
+      size: 224
+      pad_if_needed: true
+      padding_mode: "reflect"
+    eval:
+      type: "CenterCrop"       # Deterministic crop without resize
+      size: 224
+      pad_if_needed: true
+      padding_mode: "reflect"
+  normalize:
+    mean: [0.48145466, 0.4578275, 0.40821073]
+    std: [0.26862954, 0.26130258, 0.27577711]
+  train_dataset:
+    type: "TxtAIGCDataset"
+    txt_path: "./data/train.txt"
+    prefix: "/data/images"
+  val_dataset:
+    type: "TxtAIGCDataset"
+    txt_path: "./data/val.txt"
+    prefix: "/data/images"
+  test_dataset:
+    type: "TxtAIGCDataset"
+    txt_path: "./data/test.txt"
+    prefix: "/data/images"
+
+augmentations:
+  enable: true
+  pipeline:
+    - type: "RandomCompression"
+      p: 0.5
+      methods: ["jpeg", "webp"]
+      quality_range: [30, 95]
+    - type: "RandomBlur"
+      p: 0.3
+      methods: ["gaussian", "median", "motion"]
+      kernel_range: [3, 7]
+    - type: "RandomNoise"
+      p: 0.3
+      methods: ["gaussian", "salt_pepper"]
+      sigma_range: [0.01, 0.05]
+    - type: "RandomSharpen"
+      p: 0.2
+      alpha_range: [0.2, 0.8]
+    - type: "RandomDownUpscale"
+      p: 0.3
+      scale_range: [0.4, 0.9]
+
+train:
+  max_steps: 10000
+  eval_interval: 500
+  log_interval: 50
+  top_k_save: 3
+  monitor_metric: "auc"
+  use_amp: true
+  optimizer:
+    type: "AdamW"
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    type: "CosineAnnealingLR"
+    min_lr: 1.0e-6
+
+test:
+  checkpoint: "./work_dirs/clip_vit_l_lora/best_model.pth"
+  output_csv: "./work_dirs/clip_vit_l_lora/test_results.csv"
+  export_features: true
+  feature_npz_path: "./work_dirs/clip_vit_l_lora/test_features.npz"
