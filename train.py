@@ -124,6 +124,19 @@ def main():
         else None
     )
 
+    tb_cfg = cfg["train"].get("tensorboard", {})
+    writer = None
+    if rank == 0 and tb_cfg.get("enable", False):
+        try:
+            from torch.utils.tensorboard import SummaryWriter
+
+            tb_log_dir = tb_cfg.get("log_dir") or os.path.join(cfg["output_dir"], "tensorboard")
+            os.makedirs(tb_log_dir, exist_ok=True)
+            writer = SummaryWriter(log_dir=tb_log_dir)
+            print(f"[TensorBoard] Logging to: {tb_log_dir}")
+        except ImportError:
+            print("[TensorBoard] Warning: `tensorboard` is not installed. Continuing without TensorBoard logging.")
+
     # Step-based training loop
     step = 0
     epoch = 0
@@ -193,18 +206,29 @@ def main():
                 lr = optimizer.param_groups[0]["lr"]
                 detail_str = " | ".join(f"{k}: {v:.4f}" for k, v in loss_details.items())
                 print(f"[Step {step}/{max_steps}] Loss: {loss.item():.4f} ({detail_str}) | LR: {lr:.2e}")
+                if writer is not None:
+                    writer.add_scalar("train/loss", loss.item(), step)
+                    writer.add_scalar("train/lr", lr, step)
+                    for k, v in loss_details.items():
+                        writer.add_scalar(f"train/{k}", v, step)
 
             if step % cfg["train"]["eval_interval"] == 0 or step == max_steps:
                 if rank == 0:
                     metrics = evaluate(raw_model, val_loader, device)
                     monitor_val = metrics[cfg["train"]["monitor_metric"]]
                     print(f"--- Eval @ Step {step}: {metrics} ---")
+                    if writer is not None:
+                        for k, v in metrics.items():
+                            writer.add_scalar(f"val/{k}", v, step)
                     ckpt_manager.update(raw_model.state_dict(), step, monitor_val)
                 if is_ddp:
                     dist.barrier()
 
             if step >= max_steps:
                 break
+
+    if writer is not None:
+        writer.close()
 
     if is_ddp:
         dist.destroy_process_group()

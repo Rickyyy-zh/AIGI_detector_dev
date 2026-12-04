@@ -7,6 +7,7 @@ model:
     type: "TimmBackbone"
     model_name: "vit_large_patch14_clip_224.openai"
     pretrained: true
+    pretrained_path: null   # Optional local file (.safetensors/.pth/.bin) or dir; overrides online download
     freeze_backbone: false
     lora:
       enable: true
@@ -83,6 +84,9 @@ train:
   top_k_save: 3
   monitor_metric: "auc"
   use_amp: true
+  tensorboard:
+    enable: true
+    log_dir: null           # Defaults to <output_dir>/tensorboard
   optimizer:
     type: "AdamW"
     lr: 1.0e-4
