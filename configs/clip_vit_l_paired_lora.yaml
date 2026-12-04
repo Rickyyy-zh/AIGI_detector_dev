@@ -30,12 +30,12 @@ data:
   num_workers: 4
   spatial_transform:
     train:
-      type: "RandomCrop"    # Options: RandomCrop | CenterCrop | Resize | RandomResizedCrop | None
+      type: "RandomResizedCrop"    # Options: RandomCrop | CenterCrop | Resize | RandomResizedCrop | None
       size: 224
       pad_if_needed: true
       padding_mode: "reflect"
     eval:
-      type: "CenterCrop"
+      type: "Resize"
       size: 224
       pad_if_needed: true
       padding_mode: "reflect"
@@ -45,51 +45,52 @@ data:
   train_dataset:
     type: "PairedAIGCDataset"
     json_path:
-      - "./datasets/train_pairs.json"   # Supports single path string or list of multiple JSON files
-    prefix: "./datasets"                # Shared prefix string, or list matching json_path length
+      - "./datasets/training_daata/paired_annot_df2k.json"   # Supports single path string or list of multiple JSON files
+      - "./datasets/training_daata/paired_annot_imd2000.json"
+    prefix: "/gemini/space/zhangq139/codes/benchmarkv1/"                # Shared prefix string, or list matching json_path length
     pair_mode: "flatten"                # "flatten" (1-to-1 expand all fakes) or "sample_one" (1 random fake per real)
     align_size_before_aug: true
     align_size_mode: "random"           # Options: "crop" | "resize" | "random" (random crop/resize in train, crop in eval)
   val_dataset:
     type: "TxtAIGCDataset"              # Eval can use TxtAIGCDataset OR PairedAIGCDataset
     txt_path:
-      - "./datasets/val.txt"            # Supports single path string or list of multiple TXT files
-    prefix: "./datasets"
+      - "datasets/test_data/testdata_labels.txt"            # Supports single path string or list of multiple TXT files
+    prefix: ""
   test_dataset:
     type: "TxtAIGCDataset"
     txt_path:
-      - "./datasets/test.txt"
-    prefix: "./datasets"
+      - "datasets/test_data/testdata_labels.txt"
+    prefix: ""
 
 augmentations:
   enable: true
   # All augmentations below are 100% synchronized across (real, fake) pairs via Albumentations
   pipeline:
     - type: "HorizontalFlip"
-      p: 0.5
-    - type: "VerticalFlip"
       p: 0.2
+    - type: "VerticalFlip"
+      p: 0.1
     - type: "RandomRotate90"
-      p: 0.5
+      p: 0.1
     - type: "MultiRoundResize"
-      p: 0.4
+      p: 0.1
       rounds_range: [1, 3]
       scale_range: [0.4, 1.2]
       interpolations: ["nearest", "bilinear", "bicubic", "area", "lanczos"]
       restore_size: true
     - type: "OnlineCompression"
-      p: 0.5
+      p: 0.3
       methods: ["jpeg", "webp"]
       quality_range: [30, 95]
     - type: "RandomBlur"
-      p: 0.3
+      p: 0.1
       methods: ["gaussian", "median", "motion"]
       kernel_range: [3, 7]
     - type: "RandomNoise"
-      p: 0.25
+      p: 0.1
       var_limit: [10.0, 50.0]
     - type: "RandomSharpen"
-      p: 0.2
+      p: 0.1
       alpha: [0.2, 0.5]
 
 train:
