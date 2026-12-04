@@ -84,6 +84,8 @@ train:
   scheduler:
     type: "CosineAnnealingLR"
     min_lr: 1.0e-6
+    warmup_steps: 500          # Linear warmup steps (0 to disable; or set warmup_ratio instead)
+    warmup_start_factor: 0.01  # Initial LR multiplier during warmup (lr * factor -> lr)
 
 test:
   checkpoint: "./work_dirs/dinov2_vit_l_crop/best_model.pth"

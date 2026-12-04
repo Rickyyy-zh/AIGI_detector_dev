@@ -1,4 +1,5 @@
 import os
+import math
 import argparse
 import yaml
 import torch
@@ -12,6 +13,31 @@ from utils.registry import DATASETS
 from data.augmentations import build_transforms
 import data.dataset  # noqa: F401
 from models.detector import build_detector
+
+
+def build_scheduler(optimizer, sched_cfg: dict, max_steps: int, base_lr: float):
+    """Build step-based LR scheduler with optional linear warmup."""
+    sched_type = sched_cfg.get("type", "CosineAnnealingLR")
+    min_lr = float(sched_cfg.get("min_lr", 0.0))
+    warmup_steps = int(sched_cfg.get("warmup_steps", 0) or 0)
+    if warmup_steps <= 0 and sched_cfg.get("warmup_ratio"):
+        warmup_steps = int(round(max_steps * float(sched_cfg["warmup_ratio"])))
+    warmup_steps = min(max(0, warmup_steps), max_steps)
+    warmup_start_factor = float(sched_cfg.get("warmup_start_factor", 0.01))
+    min_lr_ratio = min_lr / base_lr if base_lr > 0 else 0.0
+
+    def lr_lambda(current_step: int) -> float:
+        if warmup_steps > 0 and current_step < warmup_steps:
+            return warmup_start_factor + (1.0 - warmup_start_factor) * (current_step / warmup_steps)
+        if sched_type == "ConstantLR":
+            return 1.0
+        if sched_type == "CosineAnnealingLR":
+            progress = min(1.0, (current_step - warmup_steps) / max(1, max_steps - warmup_steps))
+            return min_lr_ratio + 0.5 * (1.0 - min_lr_ratio) * (1.0 + math.cos(math.pi * progress))
+        raise ValueError(f"Unsupported scheduler type: {sched_type}. Use 'CosineAnnealingLR' or 'ConstantLR'.")
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+    return scheduler, warmup_steps
 
 
 def setup_ddp():
@@ -103,18 +129,35 @@ def main():
         model = DDP(model, device_ids=[local_rank], find_unused_parameters=False)
 
     # Optimizer & Scheduler
+    max_steps = cfg["train"]["max_steps"]
+    steps_per_epoch = len(train_loader)
+    if steps_per_epoch == 0:
+        raise RuntimeError(
+            f"train_loader has 0 batches (len(train_ds)={len(train_ds)}, batch_size={cfg['data']['batch_size']})."
+        )
+
     opt_cfg = cfg["train"]["optimizer"]
     optimizer = getattr(torch.optim, opt_cfg["type"])(
         filter(lambda p: p.requires_grad, model.parameters()),
         lr=opt_cfg["lr"],
         weight_decay=opt_cfg.get("weight_decay", 0.0),
     )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer,
-        T_max=cfg["train"]["max_steps"],
-        eta_min=cfg["train"]["scheduler"]["min_lr"],
-    )
-    scaler = torch.cuda.amp.GradScaler(enabled=cfg["train"].get("use_amp", True))
+    sched_cfg = cfg["train"].get("scheduler", {"type": "CosineAnnealingLR", "min_lr": 1.0e-6})
+    scheduler, warmup_steps = build_scheduler(optimizer, sched_cfg, max_steps, float(opt_cfg["lr"]))
+
+    use_amp = bool(cfg["train"].get("use_amp", True)) and device.type == "cuda"
+    if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
+        scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    else:
+        scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+
+    if rank == 0:
+        print(
+            f"Dataset: train={len(train_ds)} | steps_per_epoch={steps_per_epoch} | "
+            f"est_epochs={max_steps / steps_per_epoch:.2f} | "
+            f"Scheduler={sched_cfg.get('type', 'CosineAnnealingLR')} "
+            f"(warmup_steps={warmup_steps}, lr={opt_cfg['lr']:.2e} -> min_lr={sched_cfg.get('min_lr', 0.0):.2e})"
+        )
 
     ckpt_manager = (
         TopKCheckpointManager(
@@ -139,10 +182,9 @@ def main():
         except ImportError:
             print("[TensorBoard] Warning: `tensorboard` is not installed. Continuing without TensorBoard logging.")
 
-    # Step-based training loop
+    # Step-based training loop with Epoch tracking
     step = 0
     epoch = 0
-    max_steps = cfg["train"]["max_steps"]
     raw_model = model.module if is_ddp else model
     model.train()
 
@@ -150,12 +192,14 @@ def main():
         if is_ddp:
             train_sampler.set_epoch(epoch)
         epoch += 1
+        epoch_loss_sum = 0.0
+        epoch_steps_run = 0
 
-        for batch in train_loader:
+        for epoch_step, batch in enumerate(train_loader, start=1):
             step += 1
             optimizer.zero_grad()
 
-            with torch.cuda.amp.autocast(enabled=cfg["train"].get("use_amp", True)):
+            with torch.amp.autocast(device_type=device.type, enabled=use_amp):
                 if train_is_paired:
                     real_imgs = batch["real_img"].to(device, non_blocking=True)
                     fake_imgs = batch["fake_img"].to(device, non_blocking=True)
@@ -199,18 +243,29 @@ def main():
                     loss = raw_model.bce(logits, labels)
                     loss_details = {"bce": loss.item()}
 
+            scale_before = scaler.get_scale() if use_amp else None
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
-            scheduler.step()
+            # Only step lr_scheduler when optimizer.step() was not skipped due to AMP grad overflow
+            if not use_amp or scaler.get_scale() >= scale_before:
+                scheduler.step()
+
+            loss_val = loss.item()
+            epoch_loss_sum += loss_val
+            epoch_steps_run += 1
 
             if rank == 0 and step % cfg["train"]["log_interval"] == 0:
                 lr = optimizer.param_groups[0]["lr"]
                 detail_str = " | ".join(f"{k}: {v:.4f}" for k, v in loss_details.items())
-                print(f"[Step {step}/{max_steps}] Loss: {loss.item():.4f} ({detail_str}) | LR: {lr:.2e}")
+                print(
+                    f"[Epoch {epoch} ({epoch_step}/{steps_per_epoch}) | Step {step}/{max_steps}] "
+                    f"Loss: {loss_val:.4f} ({detail_str}) | LR: {lr:.2e}"
+                )
                 if writer is not None:
-                    writer.add_scalar("train/loss", loss.item(), step)
+                    writer.add_scalar("train/loss", loss_val, step)
                     writer.add_scalar("train/lr", lr, step)
+                    writer.add_scalar("train/epoch", step / steps_per_epoch, step)
                     for k, v in loss_details.items():
                         writer.add_scalar(f"train/{k}", v, step)
 
@@ -218,7 +273,7 @@ def main():
                 if rank == 0:
                     metrics = evaluate(raw_model, val_loader, device)
                     monitor_val = metrics[cfg["train"]["monitor_metric"]]
-                    print(f"--- Eval @ Step {step}: {metrics} ---")
+                    print(f"--- Eval @ Epoch {epoch} (Step {step}): {metrics} ---")
                     if writer is not None:
                         for k, v in metrics.items():
                             writer.add_scalar(f"val/{k}", v, step)
@@ -228,6 +283,16 @@ def main():
 
             if step >= max_steps:
                 break
+
+        if rank == 0 and epoch_steps_run > 0:
+            avg_epoch_loss = epoch_loss_sum / epoch_steps_run
+            lr = optimizer.param_groups[0]["lr"]
+            print(
+                f"=== Epoch {epoch} finished @ Step {step}/{max_steps} "
+                f"| Avg Loss: {avg_epoch_loss:.4f} | LR: {lr:.2e} ==="
+            )
+            if writer is not None:
+                writer.add_scalar("epoch/avg_loss", avg_epoch_loss, epoch)
 
     if writer is not None:
         writer.close()

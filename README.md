@@ -26,7 +26,7 @@
   - **多轮随机缩放（`MultiRoundResize`）**：支持随机缩放轮数、缩放比例和插值核（`nearest`/`bilinear`/`bicubic`/`area`/`lanczos`）。
   - 支持无损几何增强（`HorizontalFlip`、`VerticalFlip`、`RandomRotate90`）、`Rotate`、`ColorJitter`、`RandomBlur`、`RandomNoise`、`RandomSharpen`，以及可配置的 `spatial_transform`（`RandomCrop` / `CenterCrop` / `Resize` / `RandomResizedCrop` / `None`）。
 - **工程化训练与评估**
-  - 支持单卡与多卡 DDP（`torchrun`）、按 Step 迭代、混合精度（AMP）、随机种子复现、Top-K Checkpoint 管理。
+  - 支持单卡与多卡 DDP（`torchrun`）、按 Step 迭代并实时打印 **Epoch / Step 进度与 Epoch 总结日志**、学习率线性 **Warmup**（支持 `warmup_steps` 或 `warmup_ratio`）+ 余弦退火、混合精度（AMP）、随机种子复现、Top-K Checkpoint 管理。
   - 支持可选 **TensorBoard** 日志记录（不使用 wandb），以及测试阶段导出预测 CSV（`score,label,path`）与分类前特征 `.npz`。
 
 ---
