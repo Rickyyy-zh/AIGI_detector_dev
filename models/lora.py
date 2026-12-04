@@ -20,7 +20,6 @@ class LoRALinear(nn.Module):
         self.lora_B = nn.Parameter(torch.zeros(out_features, r))
         nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
 
-        # Freeze base layer weights
         for p in self.base_layer.parameters():
             p.requires_grad = False
 
@@ -38,10 +37,6 @@ def inject_lora(
     dropout: float = 0.05,
     unfreeze_norm: bool = False,
 ) -> int:
-    """
-    Freeze all parameters in `model`, then replace matching nn.Linear modules with LoRALinear.
-    Returns the number of injected LoRA layers.
-    """
     for p in model.parameters():
         p.requires_grad = False
 

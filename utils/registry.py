@@ -16,11 +16,15 @@ class Registry:
         cfg = cfg.copy()
         obj_type = cfg.pop("type")
         if obj_type not in self._module_dict:
-            raise KeyError(f"{obj_type} is not registered in {self._name}. Available: {list(self._module_dict.keys())}")
+            raise KeyError(
+                f"{obj_type} is not registered in {self._name}. "
+                f"Available: {list(self._module_dict.keys())}"
+            )
         return self._module_dict[obj_type](**cfg, **extra_kwargs)
 
 
 BACKBONES = Registry("backbones")
 HEADS = Registry("heads")
+DETECTORS = Registry("detectors")
 DATASETS = Registry("datasets")
 AUGMENTATIONS = Registry("augmentations")

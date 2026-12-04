@@ -11,7 +11,7 @@ from utils.misc import compute_metrics
 from utils.registry import DATASETS
 from data.augmentations import build_transforms
 import data.dataset  # noqa: F401
-from models.detector import AIGCDetector
+from models.detector import build_detector
 
 
 @torch.no_grad()
@@ -29,7 +29,8 @@ def main():
     ckpt_path = args.checkpoint or cfg["test"]["checkpoint"]
     export_feats = args.export_features or cfg["test"].get("export_features", False)
 
-    test_tf = build_transforms(cfg, is_train=False)
+    test_is_paired = cfg["data"]["test_dataset"]["type"] == "PairedAIGCDataset"
+    test_tf = build_transforms(cfg, is_train=False, paired=test_is_paired)
     test_ds = DATASETS.build(cfg["data"]["test_dataset"], transform=test_tf)
     test_loader = DataLoader(
         test_ds,
@@ -39,15 +40,23 @@ def main():
         pin_memory=True,
     )
 
-    model = AIGCDetector(cfg["model"]).to(device)
+    model = build_detector(cfg["model"]).to(device)
     ckpt = torch.load(ckpt_path, map_location=device)
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
 
     all_scores, all_labels, all_paths, all_feats = [], [], [], []
 
-    for imgs, labels, paths in tqdm(test_loader, desc="Testing"):
-        imgs = imgs.to(device, non_blocking=True)
+    for batch in tqdm(test_loader, desc="Testing"):
+        if test_is_paired:
+            imgs = torch.cat([batch["real_img"], batch["fake_img"]], dim=0).to(device, non_blocking=True)
+            labels = [0] * len(batch["real_path"]) + [1] * len(batch["fake_path"])
+            paths = list(batch["real_path"]) + list(batch["fake_path"])
+        else:
+            imgs, lbls, paths = batch
+            imgs = imgs.to(device, non_blocking=True)
+            labels = lbls.numpy().tolist()
+
         if export_feats:
             logits, feats = model(imgs, return_feat=True)
             all_feats.append(feats.cpu().numpy())
@@ -56,7 +65,7 @@ def main():
 
         scores = torch.sigmoid(logits).cpu().numpy()
         all_scores.extend(scores.tolist())
-        all_labels.extend(labels.numpy().tolist())
+        all_labels.extend(labels)
         all_paths.extend(paths)
 
     metrics = compute_metrics(all_labels, all_scores)

@@ -2,7 +2,6 @@ import os
 import argparse
 import yaml
 import torch
-import torch.nn as nn
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
@@ -12,7 +11,7 @@ from utils.misc import set_seed, count_parameters, compute_metrics, TopKCheckpoi
 from utils.registry import DATASETS
 from data.augmentations import build_transforms
 import data.dataset  # noqa: F401
-from models.detector import AIGCDetector
+from models.detector import build_detector
 
 
 def setup_ddp():
@@ -28,12 +27,23 @@ def setup_ddp():
 def evaluate(model, val_loader, device):
     model.eval()
     all_labels, all_scores = [], []
-    for imgs, labels, _ in val_loader:
-        imgs = imgs.to(device, non_blocking=True)
-        logits = model(imgs)
-        scores = torch.sigmoid(logits).cpu().numpy()
-        all_scores.extend(scores.tolist())
-        all_labels.extend(labels.numpy().tolist())
+    for batch in val_loader:
+        if isinstance(batch, dict):
+            # Support evaluating on PairedAIGCDataset as well
+            real_imgs = batch["real_img"].to(device, non_blocking=True)
+            fake_imgs = batch["fake_img"].to(device, non_blocking=True)
+            real_scores = torch.sigmoid(model(real_imgs)).cpu().numpy()
+            fake_scores = torch.sigmoid(model(fake_imgs)).cpu().numpy()
+            all_scores.extend(real_scores.tolist())
+            all_labels.extend([0] * len(real_scores))
+            all_scores.extend(fake_scores.tolist())
+            all_labels.extend([1] * len(fake_scores))
+        else:
+            imgs, labels, _ = batch
+            imgs = imgs.to(device, non_blocking=True)
+            scores = torch.sigmoid(model(imgs)).cpu().numpy()
+            all_scores.extend(scores.tolist())
+            all_labels.extend(labels.numpy().tolist())
     model.train()
     return compute_metrics(all_labels, all_scores)
 
@@ -50,9 +60,13 @@ def main():
     device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
     set_seed(cfg["seed"] + rank)
 
-    # Datasets & DataLoaders
-    train_tf = build_transforms(cfg, is_train=True)
-    val_tf = build_transforms(cfg, is_train=False)
+    # Detect whether train/val datasets are paired
+    train_is_paired = cfg["data"]["train_dataset"]["type"] == "PairedAIGCDataset"
+    val_is_paired = cfg["data"]["val_dataset"]["type"] == "PairedAIGCDataset"
+
+    train_tf = build_transforms(cfg, is_train=True, paired=train_is_paired)
+    val_tf = build_transforms(cfg, is_train=False, paired=val_is_paired)
+
     train_ds = DATASETS.build(cfg["data"]["train_dataset"], transform=train_tf)
     val_ds = DATASETS.build(cfg["data"]["val_dataset"], transform=val_tf)
 
@@ -75,10 +89,13 @@ def main():
     )
 
     # Model
-    model = AIGCDetector(cfg["model"]).to(device)
+    model = build_detector(cfg["model"]).to(device)
     if rank == 0:
         total_p, train_p = count_parameters(model)
-        print(f"Parameters: Total={total_p/1e6:.2f}M | Trainable={train_p/1e6:.2f}M ({100*train_p/total_p:.2f}%)")
+        print(
+            f"Model={cfg['model'].get('type', 'AIGCDetector')} | Paired={train_is_paired} | "
+            f"Params: Total={total_p/1e6:.2f}M | Trainable={train_p/1e6:.2f}M ({100*train_p/total_p:.2f}%)"
+        )
 
     if is_ddp:
         model = DDP(model, device_ids=[local_rank], find_unused_parameters=False)
@@ -95,7 +112,6 @@ def main():
         T_max=cfg["train"]["max_steps"],
         eta_min=cfg["train"]["scheduler"]["min_lr"],
     )
-    criterion = nn.BCEWithLogitsLoss()
     scaler = torch.cuda.amp.GradScaler(enabled=cfg["train"].get("use_amp", True))
 
     ckpt_manager = (
@@ -112,6 +128,7 @@ def main():
     step = 0
     epoch = 0
     max_steps = cfg["train"]["max_steps"]
+    raw_model = model.module if is_ddp else model
     model.train()
 
     while step < max_steps:
@@ -119,15 +136,53 @@ def main():
             train_sampler.set_epoch(epoch)
         epoch += 1
 
-        for imgs, labels, _ in train_loader:
+        for batch in train_loader:
             step += 1
-            imgs = imgs.to(device, non_blocking=True)
-            labels = labels.float().to(device, non_blocking=True)
-
             optimizer.zero_grad()
+
             with torch.cuda.amp.autocast(enabled=cfg["train"].get("use_amp", True)):
-                logits = model(imgs)
-                loss = criterion(logits, labels)
+                if train_is_paired:
+                    real_imgs = batch["real_img"].to(device, non_blocking=True)
+                    fake_imgs = batch["fake_img"].to(device, non_blocking=True)
+                    if hasattr(raw_model, "compute_pair_loss"):
+                        # Run via DDP wrapper forward_pair if needed for gradient sync
+                        if is_ddp:
+                            bsz = real_imgs.size(0)
+                            both = torch.cat([real_imgs, fake_imgs], dim=0)
+                            logits, feats = model(both, return_feat=True)
+                            logit_real, logit_fake = logits[:bsz], logits[bsz:]
+                            feat_real, feat_fake = feats[:bsz], feats[bsz:]
+                            zeros = torch.zeros_like(logit_real)
+                            ones = torch.ones_like(logit_fake)
+                            loss_bce = 0.5 * (raw_model.bce(logit_real, zeros) + raw_model.bce(logit_fake, ones))
+                            loss_rank = torch.relu(raw_model.rank_margin - (logit_fake - logit_real)).mean()
+                            cos_sim = torch.nn.functional.cosine_similarity(feat_real, feat_fake, dim=-1)
+                            loss_feat = torch.relu(cos_sim - raw_model.feat_margin).mean()
+                            loss = (
+                                raw_model.bce_weight * loss_bce
+                                + raw_model.rank_weight * loss_rank
+                                + raw_model.feat_weight * loss_feat
+                            )
+                            loss_details = {"bce": loss_bce.item(), "rank": loss_rank.item(), "feat": loss_feat.item()}
+                        else:
+                            loss, loss_details = raw_model.compute_pair_loss(real_imgs, fake_imgs)
+                    else:
+                        # Fallback if paired dataset is used with standard AIGCDetector
+                        both = torch.cat([real_imgs, fake_imgs], dim=0)
+                        labels = torch.cat([
+                            torch.zeros(real_imgs.size(0), device=device),
+                            torch.ones(fake_imgs.size(0), device=device),
+                        ])
+                        logits = model(both)
+                        loss = raw_model.bce(logits, labels)
+                        loss_details = {"bce": loss.item()}
+                else:
+                    imgs, labels, _ = batch
+                    imgs = imgs.to(device, non_blocking=True)
+                    labels = labels.float().to(device, non_blocking=True)
+                    logits = model(imgs)
+                    loss = raw_model.bce(logits, labels)
+                    loss_details = {"bce": loss.item()}
 
             scaler.scale(loss).backward()
             scaler.step(optimizer)
@@ -136,11 +191,11 @@ def main():
 
             if rank == 0 and step % cfg["train"]["log_interval"] == 0:
                 lr = optimizer.param_groups[0]["lr"]
-                print(f"[Step {step}/{max_steps}] Loss: {loss.item():.4f} | LR: {lr:.2e}")
+                detail_str = " | ".join(f"{k}: {v:.4f}" for k, v in loss_details.items())
+                print(f"[Step {step}/{max_steps}] Loss: {loss.item():.4f} ({detail_str}) | LR: {lr:.2e}")
 
             if step % cfg["train"]["eval_interval"] == 0 or step == max_steps:
                 if rank == 0:
-                    raw_model = model.module if is_ddp else model
                     metrics = evaluate(raw_model, val_loader, device)
                     monitor_val = metrics[cfg["train"]["monitor_metric"]]
                     print(f"--- Eval @ Step {step}: {metrics} ---")

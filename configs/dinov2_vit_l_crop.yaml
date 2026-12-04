@@ -2,6 +2,7 @@ seed: 42
 output_dir: "./work_dirs/dinov2_vit_l_crop"
 
 model:
+  type: "AIGCDetector"
   backbone:
     type: "TimmBackbone"
     model_name: "vit_large_patch14_dinov2.lvd142m"
@@ -21,7 +22,6 @@ model:
 data:
   batch_size: 32
   num_workers: 4
-  random_horizontal_flip: true
   spatial_transform:
     train:
       type: "RandomCrop"
@@ -52,7 +52,9 @@ data:
 augmentations:
   enable: true
   pipeline:
-    - type: "RandomCompression"
+    - type: "HorizontalFlip"
+      p: 0.5
+    - type: "OnlineCompression"
       p: 0.5
       methods: ["jpeg", "webp"]
       quality_range: [30, 95]

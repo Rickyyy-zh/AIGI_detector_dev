@@ -2,6 +2,7 @@ seed: 42
 output_dir: "./work_dirs/clip_vit_l_lora"
 
 model:
+  type: "AIGCDetector"
   backbone:
     type: "TimmBackbone"
     model_name: "vit_large_patch14_clip_224.openai"
@@ -21,16 +22,14 @@ model:
 data:
   batch_size: 32
   num_workers: 4
-  random_horizontal_flip: true
-  # Spatial transform is configurable; Resize is optional to avoid interpolation bias
   spatial_transform:
     train:
-      type: "RandomCrop"       # Options: RandomCrop | CenterCrop | Resize | RandomResizedCrop | None
+      type: "RandomCrop"
       size: 224
       pad_if_needed: true
       padding_mode: "reflect"
     eval:
-      type: "CenterCrop"       # Deterministic crop without resize
+      type: "CenterCrop"
       size: 224
       pad_if_needed: true
       padding_mode: "reflect"
@@ -53,7 +52,16 @@ data:
 augmentations:
   enable: true
   pipeline:
-    - type: "RandomCompression"
+    - type: "HorizontalFlip"
+      p: 0.5
+    - type: "RandomRotate90"
+      p: 0.5
+    - type: "MultiRoundResize"
+      p: 0.4
+      rounds_range: [1, 3]
+      scale_range: [0.4, 1.2]
+      restore_size: true
+    - type: "OnlineCompression"
       p: 0.5
       methods: ["jpeg", "webp"]
       quality_range: [30, 95]
@@ -62,15 +70,11 @@ augmentations:
       methods: ["gaussian", "median", "motion"]
       kernel_range: [3, 7]
     - type: "RandomNoise"
-      p: 0.3
-      methods: ["gaussian", "salt_pepper"]
-      sigma_range: [0.01, 0.05]
+      p: 0.25
+      var_limit: [10.0, 50.0]
     - type: "RandomSharpen"
       p: 0.2
-      alpha_range: [0.2, 0.8]
-    - type: "RandomDownUpscale"
-      p: 0.3
-      scale_range: [0.4, 0.9]
+      alpha: [0.2, 0.5]
 
 train:
   max_steps: 10000
