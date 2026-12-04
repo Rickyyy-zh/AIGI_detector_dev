@@ -44,18 +44,22 @@ data:
     std: [0.26862954, 0.26130258, 0.27577711]
   train_dataset:
     type: "PairedAIGCDataset"
-    json_path: "./data/train_pairs.json"
-    prefix: "/data"
-    pair_mode: "flatten"    # "flatten" (1-to-1 expand all fakes) or "sample_one" (1 random fake per real)
+    json_path:
+      - "./datasets/train_pairs.json"   # Supports single path string or list of multiple JSON files
+    prefix: "./datasets"                # Shared prefix string, or list matching json_path length
+    pair_mode: "flatten"                # "flatten" (1-to-1 expand all fakes) or "sample_one" (1 random fake per real)
     align_size_before_aug: true
+    align_size_mode: "random"           # Options: "crop" | "resize" | "random" (random crop/resize in train, crop in eval)
   val_dataset:
-    type: "TxtAIGCDataset"  # Eval can use TxtAIGCDataset OR PairedAIGCDataset
-    txt_path: "./data/val.txt"
-    prefix: "/data"
+    type: "TxtAIGCDataset"              # Eval can use TxtAIGCDataset OR PairedAIGCDataset
+    txt_path:
+      - "./datasets/val.txt"            # Supports single path string or list of multiple TXT files
+    prefix: "./datasets"
   test_dataset:
     type: "TxtAIGCDataset"
-    txt_path: "./data/test.txt"
-    prefix: "/data"
+    txt_path:
+      - "./datasets/test.txt"
+    prefix: "./datasets"
 
 augmentations:
   enable: true

@@ -67,8 +67,10 @@ def main():
     train_tf = build_transforms(cfg, is_train=True, paired=train_is_paired)
     val_tf = build_transforms(cfg, is_train=False, paired=val_is_paired)
 
-    train_ds = DATASETS.build(cfg["data"]["train_dataset"], transform=train_tf)
-    val_ds = DATASETS.build(cfg["data"]["val_dataset"], transform=val_tf)
+    train_ds_kwargs = {"transform": train_tf, "is_train": True} if train_is_paired else {"transform": train_tf}
+    val_ds_kwargs = {"transform": val_tf, "is_train": False} if val_is_paired else {"transform": val_tf}
+    train_ds = DATASETS.build(cfg["data"]["train_dataset"], **train_ds_kwargs)
+    val_ds = DATASETS.build(cfg["data"]["val_dataset"], **val_ds_kwargs)
 
     train_sampler = DistributedSampler(train_ds, shuffle=True) if is_ddp else None
     train_loader = DataLoader(

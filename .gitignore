@@ -2,11 +2,15 @@ __pycache__/
 *.py[cod]
 *$py.class
 work_dirs/
+datasets/
+pretrained_weights/
 *.pth
 *.pt
+*.bin
+*.safetensors
+*.ckpt
 *.npz
 *.csv
 .DS_Store
 .vscode/
 .idea/
-wandb/

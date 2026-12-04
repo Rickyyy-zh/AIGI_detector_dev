@@ -31,7 +31,8 @@ def main():
 
     test_is_paired = cfg["data"]["test_dataset"]["type"] == "PairedAIGCDataset"
     test_tf = build_transforms(cfg, is_train=False, paired=test_is_paired)
-    test_ds = DATASETS.build(cfg["data"]["test_dataset"], transform=test_tf)
+    test_ds_kwargs = {"transform": test_tf, "is_train": False} if test_is_paired else {"transform": test_tf}
+    test_ds = DATASETS.build(cfg["data"]["test_dataset"], **test_ds_kwargs)
     test_loader = DataLoader(
         test_ds,
         batch_size=cfg["data"]["batch_size"],

@@ -39,16 +39,19 @@ data:
     std: [0.26862954, 0.26130258, 0.27577711]
   train_dataset:
     type: "TxtAIGCDataset"
-    txt_path: "./data/train.txt"
-    prefix: "/data/images"
+    txt_path:
+      - "./datasets/train.txt"          # Supports single path string or list of multiple TXT files
+    prefix: "./datasets"                # Shared prefix string, or list matching txt_path length
   val_dataset:
     type: "TxtAIGCDataset"
-    txt_path: "./data/val.txt"
-    prefix: "/data/images"
+    txt_path:
+      - "./datasets/val.txt"
+    prefix: "./datasets"
   test_dataset:
     type: "TxtAIGCDataset"
-    txt_path: "./data/test.txt"
-    prefix: "/data/images"
+    txt_path:
+      - "./datasets/test.txt"
+    prefix: "./datasets"
 
 augmentations:
   enable: true
